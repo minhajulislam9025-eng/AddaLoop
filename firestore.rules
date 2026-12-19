@@ -1,0 +1,72 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isAdmin() { return signedIn() && request.auth.token.admin == true; }
+    function validNickname(uid, nickname) {
+      return exists(/databases/$(database)/documents/users/$(uid))
+        && get(/databases/$(database)/documents/users/$(uid)).data.nickname == nickname;
+    }
+    function safeMessage(text) {
+      return text is string
+        && text.size() > 0
+        && text.size() <= 500
+        && !text.matches('(?i).*https?://.*')
+        && !text.matches('.*[0-9]{10,}.*');
+    }
+
+    match /users/{uid} {
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['nickname','avatar','createdAt','status','language'])
+        && request.resource.data.nickname is string
+        && request.resource.data.nickname.size() >= 1
+        && request.resource.data.nickname.size() <= 24;
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow update: if signedIn() && request.auth.uid == uid
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['nickname','avatar','language','status']);
+      allow delete: if isAdmin();
+    }
+
+    match /rooms/{roomId} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+
+      match /members/{uid} {
+        allow read: if signedIn();
+        allow create, update: if signedIn() && request.auth.uid == uid
+          && request.resource.data.keys().hasOnly(['joinedAt','lastSeen','status']);
+        allow delete: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      }
+
+      match /messages/{messageId} {
+        allow read: if signedIn();
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['senderId','nickname','text','createdAt','moderationStatus'])
+          && request.resource.data.senderId == request.auth.uid
+          && validNickname(request.auth.uid, request.resource.data.nickname)
+          && safeMessage(request.resource.data.text)
+          && request.resource.data.moderationStatus == 'approved'
+          && request.resource.data.createdAt == request.time;
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    match /reports/{reportId} {
+      allow create: if signedIn()
+        && request.resource.data.reporterId == request.auth.uid
+        && request.resource.data.keys().hasOnly(['reporterId','reportedUserId','roomId','messageId','reason','status','createdAt']);
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /bans/{uid} {
+      allow read: if (signedIn() && request.auth.uid == uid) || isAdmin();
+      allow write: if isAdmin();
+    }
+
+    match /settings/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+  }
+}
